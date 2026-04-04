@@ -242,6 +242,8 @@ checkpoints/
 # 数据文件
 data/raw/
 data/processed/
+# Hugging Face Hub 本地缓存（含快照/符号链接，勿提交；Windows 上 git add 可能报错）
+data/huggingface_hub/
 *.xml
 *.xlsx
 *.xls

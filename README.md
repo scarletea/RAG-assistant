@@ -1,16 +1,17 @@
-# 🍽️ 今天吃什么 - AI美食推荐助手
+# 🍽️ 膳食助手（What-to-eat-today）
 
-本项目是基于 [Datawhale/all-in-rag](https://github.com/datawhalechina/all-in-rag) 教程的完整实战案例，展示了如何使用图RAG技术构建智能烹饪助手，为您推荐个性化美食和详细烹饪指导。
+基于 [Datawhale/all-in-rag](https://github.com/datawhalechina/all-in-rag) 教程演进的实战项目：默认以 **BM25（chunk）+ Milvus 向量** 统一混合召回，复杂问题可再叠加 **Neo4j 图 RAG** 证据；在此之上提供 **膳食决策与一餐搭配** 的对话体验（多 Agent 编排）。**不提供精确营养成分计算，也不替代专业医疗或营养诊断。**
 
 ![界面](./view.png)
 
 ## ✨ 特性
 
-- 🤖 **智能推荐**: 基于图RAG + 向量检索的双重AI推荐
+- 🤖 **膳食助手**: 简单/复杂问题分流；检索侧仅保留 **BM25+Milvus** 一条混合实现（轮询合并去重），复杂关系查询可再叠加图 RAG
+- 🧩 **多 Agent 编排**: Planner / Retrieval / MealDesign 分工，便于扩展
+- 💾 **双层记忆**: 会话语义缓存 + SQLite 长期偏好（规则抽取，异步写入）
 - 🍳 **详细指导**: 分步骤烹饪指南，新手也能轻松上手
-- 💬 **对话交互**: ChatGPT风格的自然语言交互
+- 💬 **对话交互**: 流式与非流式 API
 - 🎨 **现代界面**: 玻璃质感的响应式设计
-- 📱 **跨平台**: 支持桌面和移动设备访问
 
 ## 🚀 快速开始
 
@@ -97,7 +98,10 @@ docker-compose down -v
 - Python 3.11 + Flask
 - Neo4j (图数据库)
 - Milvus (向量数据库)
-- 图RAG + 混合检索
+- **混合检索**（`HybridRetrievalModule`）：BM25 与 Milvus 各取 `top_k`，轮询交错并去重，最多约 `2×top_k` 条；向量命中可用 Neo4j **一跳邻居** 拼进正文
+- 按需 **GraphRAG**（`GraphRAGRetrieval`）补图谱证据
+- **`AgentOrchestrator`**：Web `/api/chat` 与 CLI `ask_question_with_routing` 共用同一编排（规则分流 + 检索 + 生成），不再维护单独的 LLM 查询路由器与「图 KV + 双层关键词」路径
+- SQLite（`ASSISTANT_SQLITE_PATH`，默认 `data/assistant_memory.sqlite`）长期偏好与检索日志
 
 **部署:**
 - Docker + Docker Compose
@@ -116,6 +120,15 @@ docker-compose down -v
                        │   图数据库        │    │   向量数据库      │
                        └─────────────────┘    └─────────────────┘
 ```
+
+### 检索与图谱（实现要点）
+
+| 组件 | 作用 |
+|------|------|
+| **BM25** | 对菜谱文本块建倒排，字面/词项匹配强 |
+| **Milvus** | 语义向量召回；结果可带 `node_id` 时在 Neo4j 查邻居并写入上下文 |
+| **GraphRAG** | 复杂问题时由编排器额外调用，用 LLM 解析图查询意图并在 Neo4j 上多跳/回退；与上表主召回 **并行补充**，非第二套 BM25 混合实现 |
+| **已移除** | 内存中的 `GraphIndexingModule` 与「实体级+主题级+向量」旧双轨混合，避免与 BM25+Milvus 重复维护 |
 
 ## 🔧 开发模式
 
@@ -188,7 +201,7 @@ npm run dev
 - **Docker** - 容器化部署
 - **Tailwind CSS** - 样式框架
 
-**🍽️ 享受您的美食推荐之旅！** 如果这个项目对您有帮助，请给个⭐️支持一下！
+**🍽️ 祝用餐愉快！** 如果这个项目对您有帮助，请给个⭐️支持一下！
 
 ## 📄 许可证
 
@@ -211,4 +224,4 @@ npm run dev
 
 ---
 
-Copyright (c) 2025 FutureUnreal. All rights reserved.
+Copyright (c) 2026 FutureUnreal. All rights reserved.

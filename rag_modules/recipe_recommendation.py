@@ -42,16 +42,17 @@ class RecipeRecommendationManager:
                 logger.warning("菜谱索引文件为空")
                 return self._get_fallback_recommendations(limit)
 
-            # 转换为API格式
+            # 先抽样再处理图片，避免对全部索引逐条打日志、浪费 CPU（首页只要几条推荐）
+            if len(recipes_data) >= limit:
+                chosen_raw = random.sample(recipes_data, limit)
+            else:
+                chosen_raw = list(recipes_data)
+
             recipes_with_images = []
-            for i, recipe_data in enumerate(recipes_data):
-                # 生成随机难度
+            for i, recipe_data in enumerate(chosen_raw):
                 difficulties = ['easy', 'medium', 'hard']
                 difficulty = random.choice(difficulties)
-                
-                # 处理图片URL
                 image_url = self._process_image_url(recipe_data)
-                
                 recipe = {
                     "id": f"recipe_{i + 1}",
                     "name": recipe_data.get('name', '未知菜谱'),
@@ -62,7 +63,7 @@ class RecipeRecommendationManager:
                     "prepTime": 15,
                     "servings": 2,
                     "difficulty": difficulty,
-                    "rating": round(random.uniform(4.0, 5.0), 1),  # 随机评分
+                    "rating": round(random.uniform(4.0, 5.0), 1),
                     "tags": recipe_data.get('tags', []),
                     "ingredients": [],
                     "steps": [],
@@ -72,17 +73,17 @@ class RecipeRecommendationManager:
                 }
                 recipes_with_images.append(recipe)
 
-            # 随机选择指定数量的菜谱
-            if len(recipes_with_images) >= limit:
-                selected_recipes = random.sample(recipes_with_images, limit)
-            else:
-                selected_recipes = recipes_with_images[:limit]
-                # 如果不够，用备用数据补充
-                if len(selected_recipes) < limit:
-                    fallback = self._get_fallback_recommendations(limit - len(selected_recipes))
-                    selected_recipes.extend(fallback)
+            selected_recipes = recipes_with_images
+            if len(selected_recipes) < limit:
+                selected_recipes = selected_recipes + self._get_fallback_recommendations(
+                    limit - len(selected_recipes)
+                )
 
-            logger.info(f"从索引文件加载 {len(recipes_with_images)} 个菜谱，返回 {len(selected_recipes)} 个随机推荐")
+            logger.info(
+                "从索引文件（共 %s 条）抽样处理并返回 %s 个随机推荐",
+                len(recipes_data),
+                len(selected_recipes),
+            )
             return selected_recipes
 
         except Exception as e:
@@ -120,7 +121,7 @@ class RecipeRecommendationManager:
                     # 使用正确的GitHub LFS媒体URL
                     github_base = "https://media.githubusercontent.com/media/FutureUnreal/HowToCook/master/"
                     full_url = github_base + github_path
-                    logger.info(f"转换后的GitHub图片URL: {full_url}")
+                    logger.debug("转换后的GitHub图片URL: %s", full_url)
                     return full_url
 
             return image_url if image_url.startswith('http') else None

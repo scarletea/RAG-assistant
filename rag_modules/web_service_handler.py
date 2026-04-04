@@ -66,7 +66,7 @@ class WebServiceHandler:
             return jsonify({
                 "status": "healthy",
                 "timestamp": str(datetime.now()),
-                "service": "RAG System"
+                "service": "膳食助手"
             })
         
         @self.app.route('/api/chat', methods=['POST'])
@@ -162,14 +162,15 @@ class WebServiceHandler:
                 # 缓存未命中，等待查询预处理完成
                 concurrent.futures.wait([future_query], timeout=2)
             
-            # 缓存未命中，执行完整的RAG流程
-            documents, analysis = self.rag_system.query_router.route_query(
-                query=enhanced_query,
-                top_k=self.rag_system.config.top_k
+            # 缓存未命中：复杂度分流 + 多 Agent 编排（BM25+Milvus 默认，复杂时叠加 GraphRAG）
+            response, _meta = self.rag_system.agent_orchestrator.run(
+                enhanced_query=enhanced_query,
+                session_id=session_id or None,
             )
-            # 使用生成模块生成最终答案
-            response = self.rag_system.generation_module.generate_adaptive_answer(enhanced_query, documents)
-            
+            self.rag_system.agent_orchestrator.schedule_preference_learning(
+                session_id or None, query
+            )
+
             # 将结果添加到会话缓存和上下文
             self.rag_system.cache_manager.add_to_semantic_cache(query, response, session_id)
             self.rag_system.cache_manager.add_to_context(session_id, query, response)
@@ -234,15 +235,12 @@ class WebServiceHandler:
                         # 缓存未命中，等待查询预处理完成
                         concurrent.futures.wait([future_query], timeout=2)
                     
-                    # 缓存未命中，执行完整的RAG流程
-                    documents, analysis = self.rag_system.query_router.route_query(
-                        query=enhanced_query,
-                        top_k=self.rag_system.config.top_k
-                    )
-                    
-                    # 流式生成答案
+                    # 缓存未命中：编排器流式生成
                     full_response = ""
-                    for chunk in self.rag_system.generation_module.generate_adaptive_answer_stream(enhanced_query, documents):
+                    for chunk in self.rag_system.agent_orchestrator.run_stream(
+                        enhanced_query=enhanced_query,
+                        session_id=session_id or None,
+                    ):
                         full_response += chunk
                         data_obj = {"chunk": chunk}
                         yield f"data: {json.dumps(data_obj)}\n\n"
@@ -250,7 +248,10 @@ class WebServiceHandler:
                     # 将完整结果添加到会话缓存和上下文
                     self.rag_system.cache_manager.add_to_semantic_cache(query, full_response, session_id)
                     self.rag_system.cache_manager.add_to_context(session_id, query, full_response)
-                    
+                    self.rag_system.agent_orchestrator.schedule_preference_learning(
+                        session_id or None, query
+                    )
+
                     # 发送结束标记
                     yield f"data: [DONE]\n\n"
                 
@@ -318,7 +319,7 @@ class WebServiceHandler:
             # 获取系统统计信息
             stats = {
                 "cache_stats": self.rag_system.cache_manager.get_session_stats(),
-                "route_stats": self.rag_system.query_router.get_route_statistics(),
+                "orchestrator_stats": self.rag_system.agent_orchestrator.get_run_statistics(),
                 "system_info": {
                     "timestamp": str(datetime.now()),
                     "status": "running"

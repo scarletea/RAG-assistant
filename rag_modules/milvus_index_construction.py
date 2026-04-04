@@ -3,6 +3,7 @@ Milvus索引构建模块
 """
 
 import logging
+import os
 import time
 from typing import List, Dict, Any, Optional
 
@@ -79,7 +80,14 @@ class MilvusIndexConstructionModule:
     def _setup_embeddings(self):
         """初始化嵌入模型"""
         logger.info(f"正在初始化嵌入模型: {self.model_name}")
-        
+        hf_ep = (os.environ.get("HF_ENDPOINT") or "").strip()
+        hf_cache = (os.environ.get("HF_HUB_CACHE") or "").strip()
+        logger.info(
+            "HuggingFace Hub: endpoint=%s, HF_HUB_CACHE=%s",
+            hf_ep or "https://huggingface.co (default)",
+            hf_cache or "(default cache dir)",
+        )
+
         self.embeddings = HuggingFaceEmbeddings(
             model_name=self.model_name,
             model_kwargs={'device': 'cpu'},

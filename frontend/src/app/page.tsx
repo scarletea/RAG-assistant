@@ -38,17 +38,17 @@ const HomePage: React.FC = () => {
   }
   
   const handleStartChat = () => {
-    const sessionId = createChatSession('今天吃什么？')
+    const sessionId = createChatSession('膳食助手')
     window.location.href = `/chat?session=${sessionId}`
   }
   
   const quickQuestions = [
-    '今天晚餐吃什么好？',
-    '有什么简单易做的家常菜？',
-    '适合减肥的低卡菜谱',
-    '30分钟内能做完的菜',
-    '适合新手的烘焙食谱',
-    '下饭的家常菜推荐'
+    '【简单】今天晚餐想吃点清淡的，有什么家常菜？',
+    '【简单】鸡蛋可以做什么快手菜？',
+    '【简单】少辣一点的下饭菜推荐',
+    '【复杂】两个人，30分钟内，做一顿清淡晚餐，怎么搭配？',
+    '【复杂】鸡肉适合配什么蔬菜？为什么？',
+    '有什么简单易做的家常菜？'
   ]
 
   // 处理侧边栏
@@ -143,7 +143,7 @@ const HomePage: React.FC = () => {
               <div className="w-8 h-8 bg-gradient-to-br from-blue-500 to-purple-600 rounded-lg flex items-center justify-center">
                 <ChefHat className="w-5 h-5 text-white" />
               </div>
-              <h1 className="text-xl font-bold gradient-text">今天吃什么</h1>
+              <h1 className="text-xl font-bold gradient-text">膳食助手</h1>
             </div>
             
             <div className="flex items-center space-x-4">
@@ -192,7 +192,7 @@ const HomePage: React.FC = () => {
               transition={{ delay: 0.3 }}
               className="text-4xl md:text-6xl font-bold gradient-text mb-6"
             >
-              今天吃什么？
+              膳食助手
             </motion.h1>
             
             <motion.p
@@ -201,7 +201,7 @@ const HomePage: React.FC = () => {
               transition={{ delay: 0.4 }}
               className="text-xl text-gray-600 mb-8"
             >
-              AI美食助手为您推荐个性化菜谱，提供详细烹饪指导
+              帮您做饮食决策与一餐搭配，并结合菜谱与做法说明。不替代专业营养或医疗建议。
             </motion.p>
             
             <motion.div
@@ -230,7 +230,7 @@ const HomePage: React.FC = () => {
           className="mb-16"
         >
           <h2 className="text-2xl font-semibold text-gray-900 mb-6 text-center">
-            💡 快速开始
+            💡 试试这些问题（含简单 / 复杂示例）
           </h2>
           
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -310,7 +310,7 @@ const HomePage: React.FC = () => {
               <div></div>
               <div></div>
             </div>
-            <p className="text-gray-600">正在为您准备美食推荐...</p>
+            <p className="text-gray-600">正在为您准备菜谱推荐...</p>
           </div>
         )}
       </main>
@@ -321,10 +321,10 @@ const HomePage: React.FC = () => {
           <div className="text-center">
             <div className="flex items-center justify-center space-x-2 mb-4">
               <ChefHat className="w-5 h-5 text-blue-500" />
-              <span className="text-lg font-semibold gradient-text">今天吃什么</span>
+              <span className="text-lg font-semibold gradient-text">膳食助手</span>
             </div>
             <p className="text-gray-600 text-sm">
-              基于图RAG技术的智能烹饪助手 · 让美食更简单
+              图RAG + 向量检索 · 饮食搭配与菜谱决策辅助
             </p>
           </div>
         </div>

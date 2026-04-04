@@ -7,7 +7,6 @@ import os
 import sys
 import time
 import logging
-from datetime import datetime
 from typing import List, Optional
 
 # 设置日志
@@ -30,22 +29,17 @@ from rag_modules import (
 )
 from rag_modules.hybrid_retrieval import HybridRetrievalModule
 from rag_modules.graph_rag_retrieval import GraphRAGRetrieval
-from rag_modules.intelligent_query_router import IntelligentQueryRouter, QueryAnalysis
 from rag_modules.session_cache_manager import SessionCacheManager
 from rag_modules.web_service_handler import WebServiceHandler
 from rag_modules.recipe_recommendation import RecipeRecommendationManager
+from rag_modules.memory.long_term_memory import LongTermMemory
+from rag_modules.tools.recipe_tools import RecipeTools
+from rag_modules.agent_orchestrator import AgentOrchestrator
 
 
 class AdvancedGraphRAGSystem:
     """
-    图RAG系统
-    
-    核心特性：
-    1. 智能路由：自动选择最适合的检索策略
-    2. 双引擎检索：传统混合检索 + 图RAG检索
-    3. 图结构推理：多跳遍历、子图提取、关系推理
-    4. 查询复杂度分析：深度理解用户意图
-    5. 自适应学习：基于反馈优化系统性能
+    膳食助手后端：知识库构建 + AgentOrchestrator 统一问答（Web 与 CLI 同源）。
     """
     
     def __init__(self, config: Optional[GraphRAGConfig] = None):
@@ -59,14 +53,18 @@ class AdvancedGraphRAGSystem:
         # 检索引擎
         self.traditional_retrieval = None
         self.graph_rag_retrieval = None
-        self.query_router = None
         
         # 系统状态
         self.system_ready = False
 
         # 会话缓存管理器
         self.cache_manager = None
-        
+
+        # 长期记忆（SQLite）与膳食助手编排
+        self.long_term_memory = None
+        self.recipe_tools = None
+        self.agent_orchestrator = None
+
     def initialize_system(self):
         """初始化高级图RAG系统"""
         logger.info("启动高级图RAG系统...")
@@ -115,30 +113,33 @@ class AdvancedGraphRAGSystem:
                 llm_client=self.generation_module.client
             )
             
-            # 6. 智能查询路由器
-            print("初始化智能查询路由器...")
-            self.query_router = IntelligentQueryRouter(
-                traditional_retrieval=self.traditional_retrieval,
-                graph_rag_retrieval=self.graph_rag_retrieval,
-                llm_client=self.generation_module.client,
-                config=self.config
-            )
-
-            # 7. 会话缓存管理器
+            # 6. 会话缓存管理器
             print("初始化会话缓存管理器...")
             self.cache_manager = SessionCacheManager(
                 embedding_model=self.index_module.embeddings
             )
 
-            # 8. 菜谱推荐管理器
+            sqlite_path = os.getenv(
+                "ASSISTANT_SQLITE_PATH",
+                os.path.join(os.getcwd(), "data", "assistant_memory.sqlite"),
+            )
+            self.long_term_memory = LongTermMemory(sqlite_path)
+            self.recipe_tools = RecipeTools(
+                hybrid=self.traditional_retrieval,
+                graph_rag=self.graph_rag_retrieval,
+                long_term_memory=self.long_term_memory,
+            )
+            self.agent_orchestrator = AgentOrchestrator(self)
+
+            # 7. 菜谱推荐管理器
             print("初始化菜谱推荐管理器...")
             self.recipe_manager = RecipeRecommendationManager()
 
-            # 9. Web服务处理器
+            # 8. Web服务处理器
             print("初始化Web服务处理器...")
             self.web_handler = WebServiceHandler(self)
 
-            print("✅ 高级图RAG系统初始化完成！")
+            print("✅ 膳食助手后端初始化完成！")
             
         except Exception as e:
             logger.error(f"系统初始化失败: {e}")
@@ -238,9 +239,8 @@ class AdvancedGraphRAGSystem:
         milvus_stats = self.index_module.get_collection_stats()
         print(f"   向量索引: {milvus_stats.get('row_count', 0)} 条记录")
         
-        # 图RAG统计
-        route_stats = self.query_router.get_route_statistics()
-        print(f"   路由统计: 总查询 {route_stats.get('total_queries', 0)} 次")
+        orch_stats = self.agent_orchestrator.get_run_statistics()
+        print(f"   编排器累计请求: {orch_stats.get('total_queries', 0)} 次")
         
         if stats.get('categories'):
             categories = list(stats['categories'].keys())[:10]
@@ -248,76 +248,56 @@ class AdvancedGraphRAGSystem:
     
     def ask_question_with_routing(self, question: str, stream: bool = False, explain_routing: bool = False):
         """
-        智能问答：自动选择最佳检索策略
+        CLI 问答：与 Web /api/chat 相同，走 AgentOrchestrator（规则分流 + 检索 + 生成）。
+        返回 (文本, meta)；meta 含 stage、path、use_graph、doc_preview 等。
         """
         if not self.system_ready:
             raise ValueError("系统未就绪，请先构建知识库")
-            
+
         print(f"\n❓ 用户问题: {question}")
-        
-        # 显示路由决策解释（可选）
+        orch = self.agent_orchestrator
+
         if explain_routing:
-            explanation = self.query_router.explain_routing_decision(question)
-            print(explanation)
-        
+            print(orch.explain_routing(question))
+
         start_time = time.time()
-        
+
         try:
-            # 1. 智能路由检索
-            print("执行智能查询路由...")
-            relevant_docs, analysis = self.query_router.route_query(question, self.config.top_k)
-            
-            # 2. 显示路由信息
-            strategy_icons = {
-                "hybrid_traditional": "🔍",
-                "graph_rag": "🕸️", 
-                "combined": "🔄"
-            }
-            strategy_icon = strategy_icons.get(analysis.recommended_strategy.value, "❓")
-            print(f"{strategy_icon} 使用策略: {analysis.recommended_strategy.value}")
-            print(f"📊 复杂度: {analysis.query_complexity:.2f}, 关系密集度: {analysis.relationship_intensity:.2f}")
-            
-            # 3. 显示检索结果信息
-            if relevant_docs:
-                doc_info = []
-                for doc in relevant_docs:
-                    recipe_name = doc.metadata.get('recipe_name', '未知内容')
-                    search_type = doc.metadata.get('search_type', doc.metadata.get('route_strategy', 'unknown'))
-                    score = doc.metadata.get('final_score', doc.metadata.get('relevance_score', 0))
-                    doc_info.append(f"{recipe_name}({search_type}, {score:.3f})")
-                
-                print(f"📋 找到 {len(relevant_docs)} 个相关文档: {', '.join(doc_info[:3])}")
-                if len(doc_info) > 3:
-                    print(f"    等 {len(relevant_docs)} 个结果...")
-            else:
-                return "抱歉，没有找到相关的烹饪信息。请尝试其他问题。"
-            
-            # 4. 生成回答
-            print("🎯 智能生成回答...")
-            
+            print("执行编排器检索与生成…")
             if stream:
+                parts: List[str] = []
                 try:
-                    for chunk_text in self.generation_module.generate_adaptive_answer_stream(question, relevant_docs):
+                    for chunk_text in orch.run_stream(
+                        enhanced_query=question, session_id=None
+                    ):
                         print(chunk_text, end="", flush=True)
-                    print("\n")
-                    result = "流式输出完成"
+                        parts.append(chunk_text)
+                    print()
                 except Exception as stream_error:
-                    logger.error(f"流式输出过程中出现错误: {stream_error}")
-                    print(f"\n⚠️ 流式输出中断，切换到标准模式...")
-                    # 使用非流式作为后备
-                    result = self.generation_module.generate_adaptive_answer(question, relevant_docs)
+                    logger.error("流式输出错误: %s", stream_error)
+                    print(f"\n⚠️ 流式中断: {stream_error}")
+                result = "".join(parts)
+                meta = orch.get_last_stream_meta()
             else:
-                result = self.generation_module.generate_adaptive_answer(question, relevant_docs)
-            
-            # 5. 性能统计
+                result, meta = orch.run(enhanced_query=question, session_id=None)
+
+            path = meta.get("path", "")
+            stage = meta.get("stage", "")
+            ug = meta.get("use_graph")
+            icon = "🎯" if path == "simple" else "🔀" if path == "complex" else "❓"
+            print(f"{icon} path={path}, stage={stage}, use_graph={ug}")
+
+            if stage == "answer" and meta.get("doc_preview"):
+                prev = ", ".join(meta["doc_preview"])
+                print(f"📋 检索片段 {meta.get('num_docs', 0)} 条，示例菜谱: {prev}")
+
             end_time = time.time()
             print(f"\n⏱️ 问答完成，耗时: {end_time - start_time:.2f}秒")
-            
-            return result, analysis
-            
+            return result, meta
+
         except Exception as e:
             logger.error(f"问答处理失败: {e}")
-            return f"抱歉，处理问题时出现错误：{str(e)}", None
+            return f"抱歉，处理问题时出现错误：{str(e)}", {}
 
     def _get_query_embedding(self, query: str):
         """获取查询的向量表示（用于语义缓存）"""
@@ -373,7 +353,7 @@ class AdvancedGraphRAGSystem:
 def main():
     """主函数"""
     try:
-        print("启动高级图RAG系统...")
+        print("启动膳食助手后端...")
         
         # 创建高级图RAG系统
         rag_system = AdvancedGraphRAGSystem()

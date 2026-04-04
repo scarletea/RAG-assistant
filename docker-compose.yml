@@ -1,5 +1,7 @@
-# 今天吃什么 - AI美食推荐助手
-# Docker Compose 配置文件
+# 膳食助手（What-to-eat-today）Docker Compose
+# 调试提示：根目录需有 .env（至少 OPENAI_API_KEY；可选 OPENAI_BASE_URL、LLM_MODEL）
+# 长期记忆 SQLite 默认写入挂载卷 ./data/assistant_memory.sqlite（与 ASSISTANT_SQLITE_PATH 一致）
+# Neo4j 宿主机端口为 17687 -> 容器 7687，浏览器连 bolt://localhost:17687
 
 services:
   # Neo4j 图数据库
@@ -14,20 +16,23 @@ services:
       - NEO4J_apoc_export_file_enabled=true
       - NEO4J_apoc_import_file_enabled=true
       - NEO4J_apoc_import_file_use_neo4j_config=true
+      # 首次拉取 APOC/GDS 较慢；堆过小易 OOM 导致反复重启
+      - NEO4J_server_memory_heap_initial__size=512m
+      - NEO4J_server_memory_heap_max__size=1G
     ports:
       - "7474:7474"
-      - "7687:7687"
+      - "17687:7687"
     volumes:
       - neo4j_data:/data
       - neo4j_logs:/logs
       - neo4j_import:/var/lib/neo4j/import
       - ./data/cypher:/import
     healthcheck:
-      test: ["CMD-SHELL", "cypher-shell -u neo4j -p all-in-rag 'RETURN 1'"]
-      interval: 10s
-      timeout: 10s
-      retries: 10
-      start_period: 40s
+      test: ["CMD-SHELL", "cypher-shell -a bolt://127.0.0.1:7687 -u neo4j -p all-in-rag 'RETURN 1'"]
+      interval: 15s
+      timeout: 15s
+      retries: 25
+      start_period: 180s
     restart: unless-stopped
 
   # Milvus 向量数据库依赖服务
@@ -125,6 +130,9 @@ services:
       context: .
       dockerfile: Dockerfile.backend
     container_name: what-to-eat-backend
+    # 将 .env 中可选变量传入容器（如 HF_ENDPOINT）；下方 environment 同名项优先于 .env
+    env_file:
+      - .env
     environment:
       - PYTHONPATH=/app
       - DOCKER_ENV=true
@@ -133,10 +141,14 @@ services:
       - NEO4J_PASSWORD=all-in-rag
       - MILVUS_HOST=milvus-standalone
       - MILVUS_PORT=19530
+      # 膳食助手 SQLite（挂载 ./data -> /app/data，持久化到宿主机）
+      - ASSISTANT_SQLITE_PATH=/app/data/assistant_memory.sqlite
+      # 嵌入模型缓存（落在已挂载的 ./data，重启容器不必重新下模型）
+      - HF_HUB_CACHE=/app/data/huggingface_hub
       # 模型配置
       - EMBEDDING_MODEL=${EMBEDDING_MODEL:-BAAI/bge-small-zh-v1.5}
       - LLM_MODEL=${LLM_MODEL:-moonshot-v1-8k}
-      # 统一API配置
+      # 统一API配置（请在项目根 .env 中设置 OPENAI_API_KEY）
       - OPENAI_API_KEY=${OPENAI_API_KEY}
       - OPENAI_BASE_URL=${OPENAI_BASE_URL:-https://api.moonshot.cn/v1}
     ports:
@@ -152,12 +164,13 @@ services:
         condition: service_completed_successfully
       milvus-standalone:
         condition: service_healthy
+    # 首次启动：拉嵌入模型 + 从 Neo4j 加载图并分块后才会 listen :8000，常需数分钟～十余分钟
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
       interval: 30s
-      timeout: 10s
-      retries: 5
-      start_period: 120s
+      timeout: 15s
+      retries: 10
+      start_period: 900s
     restart: unless-stopped
 
   # Next.js 前端服务
@@ -178,7 +191,7 @@ services:
       backend:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:3000/ || exit 1"]
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:3000/ || exit 1"]
       interval: 30s
       timeout: 10s
       retries: 3

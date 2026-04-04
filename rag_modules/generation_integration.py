@@ -5,12 +5,35 @@
 import logging
 import os
 import time
-from typing import List
+from typing import List, Optional
 
 from openai import OpenAI
 from langchain_core.documents import Document
 
+from .llm_api import completion_length_kwargs
+
 logger = logging.getLogger(__name__)
+
+
+def _safe_stream_chunk_text(chunk) -> Optional[str]:
+    """
+    兼容 OpenAI 及部分网关：流末尾可能出现 choices 为空的 chunk（用量、结束包等），
+    直接访问 choices[0] 会 list index out of range。
+    """
+    try:
+        choices = getattr(chunk, "choices", None)
+        if not choices:
+            return None
+        delta = getattr(choices[0], "delta", None)
+        if delta is None:
+            return None
+        content = getattr(delta, "content", None)
+        if content:
+            return content
+        return None
+    except (IndexError, AttributeError, TypeError):
+        return None
+
 
 class GenerationIntegrationModule:
     """生成集成模块 - 负责答案生成"""
@@ -40,19 +63,19 @@ class GenerationIntegrationModule:
     def _build_prompt(self, question: str, context: str) -> str:
         """构建统一的提示词"""
         return f"""
-        作为一位专业的烹饪助手，请基于以下信息回答用户的问题。
+        你是一位「膳食助手」：帮助用户做饮食与搭配决策，而不是只做随机推荐。
 
         检索到的相关信息：
         {context}
 
         用户问题：{question}
 
-        请提供准确、实用的回答。根据问题的性质：
-        - 如果是询问多个菜品，请提供清晰的列表
-        - 如果是询问具体制作方法，请提供详细步骤
-        - 如果是一般性咨询，请提供综合性回答
+        请基于检索内容作答，并做到：
+        - 若涉及多个菜品或一餐搭配，给出清晰结构（如主食/菜/汤）与简要理由
+        - 若问做法，步骤与材料与上下文一致，勿编造未出现的食材
+        - 不提供精确营养成分数值，不做医学诊断或治疗建议
 
-        重要提醒：如果问题涉及之前对话中提到的具体菜谱或食材，请严格基于之前提供的信息回答，不要添加之前没有提到的食材或调料。
+        重要提醒：若对话或检索中已出现具体菜谱名/食材，请严格依据这些信息回答。
 
         回答：
         """
@@ -87,10 +110,12 @@ class GenerationIntegrationModule:
                     {"role": "user", "content": prompt}
                 ],
                 temperature=self.temperature,
-                max_tokens=self.max_tokens
+                **completion_length_kwargs(self.max_tokens),
             )
             
-            return response.choices[0].message.content.strip()
+            msg = response.choices[0].message
+            text = (msg.content or "").strip() if msg else ""
+            return text
             
         except Exception as e:
             logger.error(f"LightRAG答案生成失败: {e}")
@@ -125,7 +150,7 @@ class GenerationIntegrationModule:
                         {"role": "user", "content": prompt}
                     ],
                     temperature=self.temperature,
-                    max_tokens=self.max_tokens,
+                    **completion_length_kwargs(self.max_tokens),
                     stream=True,
                     timeout=60  # 增加超时设置
                 )
@@ -137,12 +162,12 @@ class GenerationIntegrationModule:
                 
                 full_response = ""
                 for chunk in response:
-                    if chunk.choices[0].delta.content:
-                        content = chunk.choices[0].delta.content
+                    content = _safe_stream_chunk_text(chunk)
+                    if content:
                         full_response += content
-                        yield content  # 使用yield返回流式内容
-                
-                # 如果成功完成，退出重试循环
+                        yield content
+
+                # 正常结束（含仅含空 choice 的尾部 chunk）
                 return
                 
             except Exception as e:

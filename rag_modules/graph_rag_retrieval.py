@@ -5,6 +5,7 @@
 
 import json
 import logging
+import re
 from collections import defaultdict, deque
 from typing import List, Dict, Tuple, Any, Optional, Set
 from dataclasses import dataclass
@@ -13,7 +14,52 @@ from enum import Enum
 from langchain_core.documents import Document
 from neo4j import GraphDatabase
 
+from .llm_api import completion_length_kwargs
+
 logger = logging.getLogger(__name__)
+
+# LLM 返回的 target_entities 多为自然语言（如「菜谱」），不是 Neo4j 的 label（Recipe 等）
+KNOWN_NEO4J_LABELS = frozenset({"Recipe", "Ingredient", "CookingStep"})
+
+
+def _cypher_target_label_clause(target_entities: Optional[List[str]]) -> str:
+    if target_entities and all(t in KNOWN_NEO4J_LABELS for t in target_entities):
+        return "AND ANY(lbl IN labels(target) WHERE lbl IN $target_labels)"
+    return ""
+
+
+def _query_fallback_terms(query: str) -> List[str]:
+    """从问句中提取可能匹配菜谱名的中文片段，供图库关键词回退。"""
+    q = re.sub(r"【[^】]*】", "", query)
+    raw = re.findall(r"[\u4e00-\u9fff]{2,}", q)
+    stop = {
+        "两个人",
+        "分钟内",
+        "怎么搭配",
+        "可以做",
+        "可以做吗",
+        "可以吗",
+        "怎么",
+        "搭配",
+        "可以",
+        "复杂",
+        "个人",
+        "多少",
+        "是否",
+        "什么",
+        "如何",
+        "一顿",
+        "以内",
+    }
+    out: List[str] = []
+    for t in raw:
+        if t in stop or (len(t) <= 2 and t in ("怎么", "什么", "如何", "是否")):
+            continue
+        if t not in out:
+            out.append(t)
+    out.sort(key=len, reverse=True)
+    return out[:12]
+
 
 class QueryType(Enum):
     """查询类型枚举"""
@@ -181,13 +227,23 @@ class GraphRAGRetrieval:
                 model=self.config.llm_model,
                 messages=[{"role": "user", "content": prompt}],
                 temperature=0.1,
-                max_tokens=1000
+                **completion_length_kwargs(1000),
             )
             
-            result = json.loads(response.choices[0].message.content.strip())
+            raw = (response.choices[0].message.content or "").strip()
+            if raw.startswith("```"):
+                raw = re.sub(r"^```\w*\s*", "", raw)
+                raw = re.sub(r"\s*```\s*$", "", raw)
+            result = json.loads(raw)
+
+            qt_raw = result.get("query_type", "subgraph")
+            try:
+                q_type = QueryType(qt_raw)
+            except ValueError:
+                q_type = QueryType.SUBGRAPH
             
             return GraphQuery(
-                query_type=QueryType(result.get("query_type", "subgraph")),
+                query_type=q_type,
                 source_entities=result.get("source_entities", []),
                 target_entities=result.get("target_entities", []),
                 relation_types=result.get("relation_types", []),
@@ -221,58 +277,63 @@ class GraphRAGRetrieval:
             with self.driver.session() as session:
                 # 构建多跳遍历查询
                 source_entities = graph_query.source_entities
-                target_entities = graph_query.target_entities or []
                 max_depth = graph_query.max_depth
                 
-                # 根据查询类型选择不同的遍历策略
-                if graph_query.query_type == QueryType.MULTI_HOP:
+                label_clause = _cypher_target_label_clause(graph_query.target_entities)
+                use_label_params = bool(label_clause)
+
+                # 多跳与路径查找共用可变长度遍历（PATH_FINDING 原 _find_shortest_paths 为空实现）
+                if graph_query.query_type in (
+                    QueryType.MULTI_HOP,
+                    QueryType.PATH_FINDING,
+                ):
                     cypher_query = f"""
-                    // 多跳推理查询
-                    UNWIND $source_entities as source_name
+                    UNWIND $source_entities AS source_name
                     MATCH (source)
-                    WHERE source.name CONTAINS source_name OR source.nodeId = source_name
-                    
-                    // 执行多跳遍历
+                    WHERE (source:Recipe OR source:Ingredient OR source:CookingStep)
+                      AND (
+                        toLower(source.name) CONTAINS toLower(source_name)
+                        OR source.nodeId = source_name
+                      )
+
                     MATCH path = (source)-[*1..{max_depth}]-(target)
                     WHERE NOT source = target
-                    {"AND ANY(label IN labels(target) WHERE label IN $target_labels)" if target_entities else ""}
-                    
-                    // 计算路径相关性
+                      AND (target:Recipe OR target:Ingredient OR target:CookingStep)
+                      {label_clause}
+
                     WITH path, source, target,
-                         length(path) as path_len,
-                         relationships(path) as rels,
-                         nodes(path) as path_nodes
-                    
-                    // 路径评分：短路径 + 高度数节点 + 关系类型匹配
+                         length(path) AS path_len,
+                         relationships(path) AS rels,
+                         nodes(path) AS path_nodes
+
                     WITH path, source, target, path_len, rels, path_nodes,
-                         (1.0 / path_len) + 
-                         (REDUCE(s = 0.0, n IN path_nodes | s + COUNT {{ (n)--() }}) / 10.0 / size(path_nodes)) +
-                         (CASE WHEN ANY(r IN rels WHERE type(r) IN $relation_types) THEN 0.3 ELSE 0.0 END) as relevance
-                    
+                         (1.0 / toFloat(path_len)) +
+                         (CASE WHEN size($relation_types) > 0 AND ANY(r IN rels WHERE type(r) IN $relation_types) THEN 0.3 ELSE 0.0 END) AS relevance
+
                     ORDER BY relevance DESC
                     LIMIT 20
-                    
+
                     RETURN path, source, target, path_len, rels, path_nodes, relevance
                     """
-                    
-                    result = session.run(cypher_query, {
+
+                    params = {
                         "source_entities": source_entities,
-                        "target_labels": target_entities,
-                        "relation_types": graph_query.relation_types or []
-                    })
-                    
+                        "relation_types": graph_query.relation_types or [],
+                    }
+                    if use_label_params:
+                        params["target_labels"] = list(graph_query.target_entities or [])
+
+                    result = session.run(cypher_query, params)
+
                     for record in result:
                         path_data = self._parse_neo4j_path(record)
                         if path_data:
+                            if graph_query.query_type == QueryType.PATH_FINDING:
+                                path_data.path_type = "path_finding"
                             paths.append(path_data)
                 
                 elif graph_query.query_type == QueryType.ENTITY_RELATION:
-                    # 实体间关系查询
                     paths.extend(self._find_entity_relations(graph_query, session))
-                
-                elif graph_query.query_type == QueryType.PATH_FINDING:
-                    # 最短路径查找
-                    paths.extend(self._find_shortest_paths(graph_query, session))
                     
         except Exception as e:
             logger.error(f"多跳遍历失败: {e}")
@@ -451,6 +512,12 @@ class GraphRAGRetrieval:
             
             # 3. 图结构相关性排序
             results = self._rank_by_graph_relevance(results, query)
+
+            if not results:
+                fb = self._fallback_recipe_graph_documents(query, top_k)
+                if fb:
+                    logger.info("图RAG主查询无结果，启用菜谱名关键词回退: %s 条", len(fb))
+                results.extend(fb)
             
             logger.info(f"图RAG检索完成，返回 {len(results[:top_k])} 个结果")
             return results[:top_k]
@@ -614,8 +681,52 @@ class GraphRAGRetrieval:
         return []
     
     def _find_shortest_paths(self, graph_query: GraphQuery, session) -> List[GraphPath]:
-        """查找最短路径"""
+        """PATH_FINDING 已在 multi_hop_traversal 中与 MULTI_HOP 合并实现。"""
         return []
+
+    def _fallback_recipe_graph_documents(self, query: str, top_k: int) -> List[Document]:
+        """当 LLM 抽取的实体在图中匹配不到时，用问句中的中文词在菜谱名里做 CONTAINS 回退。"""
+        terms = _query_fallback_terms(query)
+        if not terms or not self.driver:
+            return []
+        cypher = """
+        UNWIND $terms AS t
+        MATCH (r:Recipe)
+        WHERE r.name CONTAINS t
+        OPTIONAL MATCH (r)-[:REQUIRES]->(i:Ingredient)
+        WITH r, collect(DISTINCT i.name)[0..15] AS ing_names
+        RETURN DISTINCT r.nodeId AS node_id, r.name AS name, ing_names
+        LIMIT $lim
+        """
+        seen: Set[str] = set()
+        documents: List[Document] = []
+        try:
+            with self.driver.session() as session:
+                for rec in session.run(cypher, {"terms": terms, "lim": max(top_k * 4, top_k)}):
+                    name = rec.get("name") or ""
+                    if not name or name in seen:
+                        continue
+                    seen.add(name)
+                    ings = [x for x in (rec.get("ing_names") or []) if x]
+                    parts = [f"菜谱（图检索·关键词匹配）: {name}"]
+                    if ings:
+                        parts.append("相关食材: " + ", ".join(ings[:12]))
+                    documents.append(
+                        Document(
+                            page_content="\n".join(parts),
+                            metadata={
+                                "search_type": "graph_fallback_keyword",
+                                "recipe_name": name,
+                                "node_id": rec.get("node_id"),
+                                "retrieval_level": "graph_fallback",
+                            },
+                        )
+                    )
+                    if len(documents) >= top_k:
+                        break
+        except Exception as e:
+            logger.warning("图RAG 关键词回退查询失败: %s", e)
+        return documents
     
     def _fallback_subgraph_extraction(self, graph_query: GraphQuery) -> KnowledgeSubgraph:
         """降级子图提取"""

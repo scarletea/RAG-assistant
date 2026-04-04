@@ -78,30 +78,17 @@ export const useChat = () => {
         
       } catch (streamError) {
         console.error('Stream error:', streamError)
-        
-        // 流式请求失败，尝试普通请求作为后备
-        try {
-          const fallbackResponse = await chatApi.sendMessage(content, sessionId).next()
-          if (fallbackResponse.value) {
-            updateMessage(sessionId, assistantMessageId, fallbackResponse.value)
-          } else {
-            throw new Error('No response from fallback')
-          }
-        } catch (fallbackError) {
-          console.error('Fallback error:', fallbackError)
-          updateMessage(
-            sessionId,
-            assistantMessageId,
-            '抱歉，网络连接出现问题。请检查您的网络连接后重试。'
-          )
-          
-          addToast({
-            type: 'error',
-            title: '发送失败',
-            message: '网络连接异常，请重试',
-            duration: 5000
-          })
-        }
+        updateMessage(
+          sessionId,
+          assistantMessageId,
+          '抱歉，网络连接出现问题。请检查您的网络连接后重试。'
+        )
+        addToast({
+          type: 'error',
+          title: '发送失败',
+          message: '网络连接异常，请重试',
+          duration: 5000
+        })
       }
       
     } catch (error) {

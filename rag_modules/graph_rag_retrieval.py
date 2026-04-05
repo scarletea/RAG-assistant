@@ -5,6 +5,7 @@
 
 import json
 import logging
+import os
 import re
 from collections import defaultdict, deque
 from typing import List, Dict, Tuple, Any, Optional, Set
@@ -113,7 +114,9 @@ class GraphRAGRetrieval:
         self.config = config
         self.llm_client = llm_client
         self.driver = None
-        
+        # LangChain 生成路径下 generation_module.client 为 None，意图理解需懒建原生 OpenAI 客户端
+        self._intent_openai_sentinel: Any = "__unset__"
+
         # 图结构缓存
         self.entity_cache = {}
         self.relation_cache = {}
@@ -183,7 +186,30 @@ class GraphRAGRetrieval:
                 
         except Exception as e:
             logger.error(f"构建图索引失败: {e}")
-    
+
+    def _openai_for_intent(self):
+        """供 understand_graph_query 使用：优先注入的 llm_client，否则用环境变量懒建 OpenAI。"""
+        if self.llm_client is not None:
+            return self.llm_client
+        if self._intent_openai_sentinel != "__unset__":
+            return self._intent_openai_sentinel
+        try:
+            from openai import OpenAI
+
+            api_key = os.getenv("OPENAI_API_KEY")
+            if not api_key:
+                self._intent_openai_sentinel = None
+                return None
+            base = os.getenv("OPENAI_BASE_URL", "https://api.moonshot.cn/v1")
+            client = OpenAI(api_key=api_key, base_url=base)
+            self._intent_openai_sentinel = client
+            logger.info("GraphRAG 查询意图：使用环境变量懒加载 OpenAI 客户端（生成模块为 LangChain 路径）")
+            return client
+        except Exception as e:
+            logger.warning("GraphRAG 懒加载 OpenAI 失败: %s", e)
+            self._intent_openai_sentinel = None
+            return None
+
     def understand_graph_query(self, query: str) -> GraphQuery:
         """
         理解查询的图结构意图
@@ -222,8 +248,17 @@ class GraphRAGRetrieval:
         }}
         """
         
+        client = self._openai_for_intent()
+        if client is None:
+            logger.warning("图查询意图理解：无可用 OpenAI 客户端，降级为 subgraph")
+            return GraphQuery(
+                query_type=QueryType.SUBGRAPH,
+                source_entities=[query],
+                max_depth=2,
+            )
+
         try:
-            response = self.llm_client.chat.completions.create(
+            response = client.chat.completions.create(
                 model=self.config.llm_model,
                 messages=[{"role": "user", "content": prompt}],
                 temperature=0.1,

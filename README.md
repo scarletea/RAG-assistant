@@ -100,7 +100,7 @@ docker-compose down -v
 - Milvus (向量数据库)
 - **混合检索**（`HybridRetrievalModule`）：BM25 与 Milvus 各取 `top_k`，轮询交错并去重，最多约 `2×top_k` 条；向量命中可用 Neo4j **一跳邻居** 拼进正文
 - 按需 **GraphRAG**（`GraphRAGRetrieval`）补图谱证据
-- **`AgentOrchestrator`**：Web `/api/chat` 与 CLI `ask_question_with_routing` 共用同一编排（规则分流 + 检索 + 生成），不再维护单独的 LLM 查询路由器与「图 KV + 双层关键词」路径
+- **`AssistantWorkflow`**：Web `/api/chat` 与 CLI `ask_question_with_routing` 共用同一编排（LangGraph + 图外生成；规则分流 + 检索 + 生成），不再维护单独的 LLM 查询路由器与「图 KV + 双层关键词」路径
 - SQLite（`ASSISTANT_SQLITE_PATH`，默认 `data/assistant_memory.sqlite`）长期偏好与检索日志
 
 **部署:**

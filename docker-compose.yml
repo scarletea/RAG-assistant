@@ -156,6 +156,8 @@ services:
     volumes:
       - ./data:/app/data
       - ./rag_modules:/app/rag_modules
+      - ./eval:/app/eval
+      - ./eval_runs:/app/eval_runs
       - ./config.py:/app/config.py
       - ./main.py:/app/main.py
       - ./requirements.txt:/app/requirements.txt

@@ -13,8 +13,11 @@ RUN apt-get update && apt-get install -y \
 # 复制 requirements 文件
 COPY requirements.txt .
 
-# 安装 Python 依赖
-RUN pip install --no-cache-dir -i https://mirrors.aliyun.com/pypi/simple/ -r requirements.txt
+# 安装 Python 依赖：阿里云为主加速；extra-index-url 指向官方 PyPI，避免镜像未同步时装不到 langchain-core 1.x 等包
+RUN pip install --no-cache-dir \
+    -i https://mirrors.aliyun.com/pypi/simple/ \
+    --extra-index-url https://pypi.org/simple/ \
+    -r requirements.txt
 
 # 非 root 运行；COPY --chown 避免对整棵目录树执行 chown -R（在 Desktop 上极慢）
 RUN useradd --create-home --shell /bin/bash app

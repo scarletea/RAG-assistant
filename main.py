@@ -34,12 +34,12 @@ from rag_modules.web_service_handler import WebServiceHandler
 from rag_modules.recipe_recommendation import RecipeRecommendationManager
 from rag_modules.memory.long_term_memory import LongTermMemory
 from rag_modules.tools.recipe_tools import RecipeTools
-from rag_modules.agent_orchestrator import AgentOrchestrator
+from rag_modules.assistant_workflow import AssistantWorkflow
 
 
 class AdvancedGraphRAGSystem:
     """
-    膳食助手后端：知识库构建 + AgentOrchestrator 统一问答（Web 与 CLI 同源）。
+    膳食助手后端：知识库构建 + AssistantWorkflow 统一问答（Web 与 CLI 同源）。
     """
     
     def __init__(self, config: Optional[GraphRAGConfig] = None):
@@ -63,7 +63,7 @@ class AdvancedGraphRAGSystem:
         # 长期记忆（SQLite）与膳食助手编排
         self.long_term_memory = None
         self.recipe_tools = None
-        self.agent_orchestrator = None
+        self.assistant_workflow = None
 
     def initialize_system(self):
         """初始化高级图RAG系统"""
@@ -129,7 +129,7 @@ class AdvancedGraphRAGSystem:
                 graph_rag=self.graph_rag_retrieval,
                 long_term_memory=self.long_term_memory,
             )
-            self.agent_orchestrator = AgentOrchestrator(self)
+            self.assistant_workflow = AssistantWorkflow(self)
 
             # 7. 菜谱推荐管理器
             print("初始化菜谱推荐管理器...")
@@ -239,8 +239,8 @@ class AdvancedGraphRAGSystem:
         milvus_stats = self.index_module.get_collection_stats()
         print(f"   向量索引: {milvus_stats.get('row_count', 0)} 条记录")
         
-        orch_stats = self.agent_orchestrator.get_run_statistics()
-        print(f"   编排器累计请求: {orch_stats.get('total_queries', 0)} 次")
+        wf_stats = self.assistant_workflow.get_run_statistics()
+        print(f"   工作流累计请求: {wf_stats.get('total_queries', 0)} 次")
         
         if stats.get('categories'):
             categories = list(stats['categories'].keys())[:10]
@@ -248,26 +248,26 @@ class AdvancedGraphRAGSystem:
     
     def ask_question_with_routing(self, question: str, stream: bool = False, explain_routing: bool = False):
         """
-        CLI 问答：与 Web /api/chat 相同，走 AgentOrchestrator（规则分流 + 检索 + 生成）。
+        CLI 问答：与 Web /api/chat 相同，走 AssistantWorkflow（规则分流 + 检索 + 生成）。
         返回 (文本, meta)；meta 含 stage、path、use_graph、doc_preview 等。
         """
         if not self.system_ready:
             raise ValueError("系统未就绪，请先构建知识库")
 
         print(f"\n❓ 用户问题: {question}")
-        orch = self.agent_orchestrator
+        wf = self.assistant_workflow
 
         if explain_routing:
-            print(orch.explain_routing(question))
+            print(wf.explain_routing(question))
 
         start_time = time.time()
 
         try:
-            print("执行编排器检索与生成…")
+            print("执行工作流检索与生成…")
             if stream:
                 parts: List[str] = []
                 try:
-                    for chunk_text in orch.run_stream(
+                    for chunk_text in wf.run_turn_stream(
                         enhanced_query=question, session_id=None
                     ):
                         print(chunk_text, end="", flush=True)
@@ -277,9 +277,9 @@ class AdvancedGraphRAGSystem:
                     logger.error("流式输出错误: %s", stream_error)
                     print(f"\n⚠️ 流式中断: {stream_error}")
                 result = "".join(parts)
-                meta = orch.get_last_stream_meta()
+                meta = wf.get_last_stream_meta()
             else:
-                result, meta = orch.run(enhanced_query=question, session_id=None)
+                result, meta = wf.run_turn(enhanced_query=question, session_id=None)
 
             path = meta.get("path", "")
             stage = meta.get("stage", "")
@@ -333,7 +333,8 @@ class AdvancedGraphRAGSystem:
             print("=" * 50)
 
             # 启动Flask应用
-            app.run(host='0.0.0.0', port=8000, debug=False)
+            # threaded=True：长时间离线评测时仍可在其他线程响应 /health
+            app.run(host='0.0.0.0', port=8000, debug=False, threaded=True)
 
         except Exception as e:
             logger.error(f"Web服务启动失败: {e}")

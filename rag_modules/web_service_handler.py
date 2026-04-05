@@ -93,6 +93,11 @@ class WebServiceHandler:
         def get_stats():
             """获取系统统计信息"""
             return self._handle_stats_request()
+
+        @self.app.route('/api/internal/offline-eval', methods=['POST'])
+        def offline_eval():
+            """离线评测（复用当前进程已加载的 RAG；需 X-Eval-Secret 与 EVAL_API_SECRET 一致）"""
+            return self._handle_offline_eval_request()
     
     def _serve_static_file(self, filename):
         """提供静态文件服务"""
@@ -163,11 +168,11 @@ class WebServiceHandler:
                 concurrent.futures.wait([future_query], timeout=2)
             
             # 缓存未命中：复杂度分流 + 多 Agent 编排（BM25+Milvus 默认，复杂时叠加 GraphRAG）
-            response, _meta = self.rag_system.agent_orchestrator.run(
+            response, _meta = self.rag_system.assistant_workflow.run_turn(
                 enhanced_query=enhanced_query,
                 session_id=session_id or None,
             )
-            self.rag_system.agent_orchestrator.schedule_preference_learning(
+            self.rag_system.assistant_workflow.schedule_preference_learning(
                 session_id or None, query
             )
 
@@ -237,7 +242,7 @@ class WebServiceHandler:
                     
                     # 缓存未命中：编排器流式生成
                     full_response = ""
-                    for chunk in self.rag_system.agent_orchestrator.run_stream(
+                    for chunk in self.rag_system.assistant_workflow.run_turn_stream(
                         enhanced_query=enhanced_query,
                         session_id=session_id or None,
                     ):
@@ -248,7 +253,7 @@ class WebServiceHandler:
                     # 将完整结果添加到会话缓存和上下文
                     self.rag_system.cache_manager.add_to_semantic_cache(query, full_response, session_id)
                     self.rag_system.cache_manager.add_to_context(session_id, query, full_response)
-                    self.rag_system.agent_orchestrator.schedule_preference_learning(
+                    self.rag_system.assistant_workflow.schedule_preference_learning(
                         session_id or None, query
                     )
 
@@ -317,9 +322,11 @@ class WebServiceHandler:
         
         try:
             # 获取系统统计信息
+            wf_stats = self.rag_system.assistant_workflow.get_run_statistics()
             stats = {
                 "cache_stats": self.rag_system.cache_manager.get_session_stats(),
-                "orchestrator_stats": self.rag_system.agent_orchestrator.get_run_statistics(),
+                "workflow_stats": wf_stats,
+                "orchestrator_stats": wf_stats,
                 "system_info": {
                     "timestamp": str(datetime.now()),
                     "status": "running"
@@ -330,3 +337,84 @@ class WebServiceHandler:
         except Exception as e:
             logger.error(f"统计API错误: {e}")
             return jsonify({"error": str(e)}), 500
+
+    def _handle_offline_eval_request(self):
+        import os
+        from pathlib import Path
+
+        from flask import jsonify, request
+
+        secret = (os.environ.get("EVAL_API_SECRET") or "").strip()
+        if not secret:
+            return (
+                jsonify(
+                    {
+                        "error": "离线评测 API 未启用：在 .env 设置 EVAL_API_SECRET 后重启 backend。",
+                    }
+                ),
+                503,
+            )
+
+        if request.headers.get("X-Eval-Secret") != secret:
+            return jsonify({"error": "X-Eval-Secret 无效"}), 401
+
+        body = request.get_json(silent=True) or {}
+        mode = body.get("mode") or "retrieve_only"
+        if mode not in ("retrieve_only", "full", "retrieve_compare"):
+            return jsonify(
+                {"error": "mode 须为 retrieve_only、full 或 retrieve_compare"}
+            ), 400
+
+        dataset = body.get("dataset") or "eval/data/gold_v1.jsonl"
+        limit = int(body.get("limit") or 0)
+        output_dir_override = (body.get("output_dir") or "").strip() or None
+
+        project_root = Path(os.getcwd())
+        dataset_path = Path(dataset)
+        if not dataset_path.is_absolute():
+            dataset_path = project_root / dataset_path
+
+        if not dataset_path.is_file():
+            return jsonify({"error": f"找不到数据集: {dataset_path}"}), 400
+
+        from eval.engine import ensure_output_dir, load_jsonl, run_offline_evaluation
+
+        rows = load_jsonl(dataset_path)
+        if limit > 0:
+            rows = rows[:limit]
+
+        try:
+            ds_display = str(dataset_path.relative_to(project_root))
+        except ValueError:
+            ds_display = str(dataset_path)
+
+        out_dir = ensure_output_dir(project_root, output_dir_override)
+
+        wf = self.rag_system.assistant_workflow
+        top_k = self.rag_system.config.top_k
+
+        e2e_j = body.get("e2e_llm_judge")
+        if e2e_j is None:
+            e2e_llm_judge_enabled = os.environ.get(
+                "EVAL_FULL_LLM_JUDGE", "1"
+            ).strip().lower() not in ("0", "false", "no")
+        else:
+            e2e_llm_judge_enabled = bool(e2e_j)
+
+        try:
+            summary, exit_code = run_offline_evaluation(
+                wf,
+                top_k,
+                dataset_path=dataset_path,
+                project_root=project_root,
+                mode=mode,
+                rows=rows,
+                output_dir=out_dir,
+                dataset_display=ds_display,
+                e2e_llm_judge_enabled=e2e_llm_judge_enabled,
+            )
+        except Exception as e:
+            logger.error("离线评测失败: %s", e, exc_info=True)
+            return jsonify({"error": str(e)}), 500
+
+        return jsonify({"summary": summary, "exit_code": exit_code}), 200

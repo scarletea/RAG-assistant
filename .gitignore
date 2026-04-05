@@ -52,6 +52,9 @@ env.bak/
 venv.bak/
 .venv/
 
+# 离线评测输出（Docker 挂载 ./eval_runs）
+eval_runs/
+
 # Python 测试和覆盖率
 .coverage
 .pytest_cache/
